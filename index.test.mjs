@@ -96,6 +96,49 @@ test('parseRequest validates input and message arrays', () => {
   assert.throws(() => _internal.parseRequest(JSON.stringify({ input: '   ' }), 'gpt-5.4'), { status: 400 });
 });
 
+test('subscription oauth method reads CODEX_HOME auth.json and omits bridge_api override', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'codexdots-sub-'));
+  const fakeHome = join(root, 'codex-home');
+  const workspace = join(root, 'work');
+  const stateDir = join(root, 'state');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(fakeHome, { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  writeFileSync(
+    join(fakeHome, 'auth.json'),
+    JSON.stringify({ tokens: { access_token: 'eyJ.fake.token', account_id: 'acct_123', email: 'user@example.com' } }),
+  );
+
+  const hooks = await CodexDotsPlugin();
+  const oauthMethod = hooks.auth.methods.find((m) => m.type === 'oauth');
+  assert.ok(oauthMethod);
+
+  const flow = await oauthMethod.authorize({
+    codexHome: fakeHome,
+    model: 'gpt-5.4',
+    workspace,
+    sandbox: 'read-only',
+  });
+  assert.equal(flow.method, 'auto');
+  assert.match(flow.instructions, /user@example\.com/);
+
+  const cred = await flow.callback();
+  assert.equal(cred.type, 'success');
+  assert.equal(cred.accountId, 'acct_123');
+
+  const cfg = _internal.authConfig({
+    type: 'oauth',
+    access: cred.access,
+    refresh: cred.refresh,
+    metadata: { ...cred.metadata, stateDir },
+  });
+  assert.equal(cfg.modelProvider, null);
+  assert.equal(cfg.childEnv.CODEX_HOME, cred.refresh);
+  assert.ok(!cfg.args.some((a) => a.includes('bridge_api')));
+});
+
 test('plugin config, models, and loader end-to-end with real codex CLI', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'codexdots-test-'));
   const workspace = join(root, 'work');

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -25,6 +25,29 @@ function defaultWorkspace() {
   return process.env.CODEXDOTS_WORKSPACE || process.cwd();
 }
 
+function defaultCodexHome() {
+  return process.env.CODEX_HOME || join(homedir(), '.codex');
+}
+
+function readCodexAuth(codexHome) {
+  const authPath = join(codexHome, 'auth.json');
+  if (!existsSync(authPath)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(authPath, 'utf8'));
+    const tokens = raw?.tokens ?? raw;
+    const access = tokens?.access_token || raw?.access_token || raw?.OPENAI_API_KEY || '';
+    if (!access) return null;
+    return {
+      authPath,
+      hasTokens: Boolean(tokens?.access_token || raw?.access_token),
+      accountId: tokens?.account_id || raw?.account_id || '',
+      email: tokens?.email || raw?.email || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
 function validateUpstream(raw) {
   const value = String(raw || DEFAULT_UPSTREAM).trim() || DEFAULT_UPSTREAM;
   const upstream = new URL(value);
@@ -47,11 +70,8 @@ function validateSandbox(raw) {
 }
 
 function authConfig(auth) {
-  const upstreamKey = String(auth?.key || auth?.access || '').trim();
-  if (!upstreamKey) throw err(401, 'Codex Bridge is not configured: missing upstream API key');
   const meta = auth?.metadata ?? {};
   const model = String(meta.model || process.env.CODEX_MODEL || DEFAULT_MODEL).trim();
-  const upstream = validateUpstream(meta.upstreamBaseUrl || process.env.UPSTREAM_BASE_URL || DEFAULT_UPSTREAM);
   const sandbox = validateSandbox(meta.sandbox || process.env.BRIDGE_SANDBOX || DEFAULT_SANDBOX);
   const rawWorkspace = String(meta.workspace || defaultWorkspace()).trim();
   const workspace = realpathSync(resolve(rawWorkspace));
@@ -61,13 +81,47 @@ function authConfig(auth) {
   if (state === workspace || state.startsWith(workspace + '/')) {
     throw err(400, 'State directory must be placed outside the task workspace');
   }
+  const codex = String(meta.codexBin || process.env.CODEX_BIN || 'codex').trim();
+
+  const isSubscription = auth?.type === 'oauth' || meta.mode === 'codex-subscription';
+  if (isSubscription) {
+    const rawCodexHome = String(auth?.refresh || meta.codexHome || defaultCodexHome()).trim();
+    const codexHome = realpathSync(resolve(rawCodexHome));
+    if (!readCodexAuth(codexHome)) {
+      throw err(401, `Codex CLI is not signed in (${join(codexHome, 'auth.json')} missing). Run \`codex login\` first.`);
+    }
+    const owner = createHash('sha256').update('subscription:' + codexHome).digest('hex');
+    return {
+      owner,
+      model,
+      modelProvider: null,
+      sandbox,
+      workspace,
+      state,
+      codex,
+      childEnv: {
+        PATH: process.env.PATH || '',
+        HOME: homedir(),
+        CODEX_HOME: codexHome,
+      },
+      args: [
+        'app-server',
+        '--stdio',
+        '-c', 'shell_environment_policy.inherit="none"',
+      ],
+    };
+  }
+
+  const upstreamKey = String(auth?.key || auth?.access || '').trim();
+  if (!upstreamKey) throw err(401, 'Codex Bridge is not configured: missing upstream API key');
+  const upstream = validateUpstream(meta.upstreamBaseUrl || process.env.UPSTREAM_BASE_URL || DEFAULT_UPSTREAM);
   const codexHome = join(state, 'codex');
   mkdirSync(codexHome, { recursive: true, mode: 0o700 });
-  const codex = String(meta.codexBin || process.env.CODEX_BIN || 'codex').trim();
   const owner = createHash('sha256').update(upstreamKey).digest('hex');
   return {
     owner,
     model,
+    modelProvider: 'bridge_api',
     sandbox,
     workspace,
     state,
@@ -227,6 +281,71 @@ export async function CodexDotsPlugin() {
       provider: PROVIDER,
       methods: [
         {
+          type: 'oauth',
+          label: 'ChatGPT 订阅（复用本机 Codex CLI 登录态）',
+          prompts: [
+            {
+              type: 'text',
+              key: 'model',
+              message: 'Codex model ID',
+              placeholder: DEFAULT_MODEL,
+            },
+            {
+              type: 'text',
+              key: 'codexHome',
+              message: 'Codex 配置目录（留空使用默认 ~/.codex）',
+              placeholder: defaultCodexHome(),
+            },
+            {
+              type: 'text',
+              key: 'workspace',
+              message: 'Task workspace directory',
+              placeholder: defaultWorkspace(),
+            },
+            {
+              type: 'select',
+              key: 'sandbox',
+              message: 'Codex sandbox mode',
+              options: [
+                { label: 'read-only (recommended)', value: 'read-only' },
+                { label: 'workspace-write', value: 'workspace-write' },
+              ],
+            },
+          ],
+          async authorize(inputs = {}) {
+            const rawHome = String(inputs.codexHome || defaultCodexHome()).trim();
+            const codexHome = existsSync(resolve(rawHome)) ? realpathSync(resolve(rawHome)) : resolve(rawHome);
+            const info = readCodexAuth(codexHome);
+            if (!info) {
+              throw new Error(`未找到本机 Codex 登录态（${join(codexHome, 'auth.json')}）。请先在终端运行 \`codex login\` 登录 ChatGPT 订阅账号。`);
+            }
+            const metadata = {
+              mode: 'codex-subscription',
+              codexHome,
+              model: String(inputs.model || process.env.CODEX_MODEL || DEFAULT_MODEL).trim(),
+              workspace: String(inputs.workspace || defaultWorkspace()).trim(),
+              sandbox: validateSandbox(inputs.sandbox || DEFAULT_SANDBOX),
+            };
+            return {
+              url: '',
+              instructions: info.email
+                ? `已检测到本机 Codex 登录态（${info.email}）。`
+                : `已检测到本机 Codex 登录态（${codexHome}）。`,
+              method: 'auto',
+              async callback() {
+                return {
+                  type: 'success',
+                  access: 'codex-subscription',
+                  refresh: codexHome,
+                  expires: Date.now() + 365 * 24 * 60 * 60 * 1000,
+                  ...(info.accountId ? { accountId: info.accountId } : {}),
+                  metadata,
+                };
+              },
+            };
+          },
+        },
+        {
           type: 'api',
           label: 'Upstream API Key (Codex App Server)',
           prompts: [
@@ -272,7 +391,7 @@ export async function CodexDotsPlugin() {
 
       async loader(getAuth) {
         const initial = await getAuth();
-        if (!initial || (!initial.key && !initial.access)) return {};
+        if (!initial || (!initial.key && !initial.access && !initial.refresh)) return {};
         return {
           baseURL: VIRTUAL_BASE,
           apiKey: 'codexdots',
@@ -466,4 +585,11 @@ export async function CodexDotsPlugin() {
   };
 }
 
-export const _internal = { parseRequest, validateUpstream, validateSandbox, authConfig, modelDefinition };
+export const _internal = {
+  parseRequest,
+  validateUpstream,
+  validateSandbox,
+  authConfig,
+  readCodexAuth,
+  modelDefinition,
+};

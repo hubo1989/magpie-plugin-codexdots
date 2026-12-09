@@ -76,7 +76,7 @@ export async function runTurn(config, request, previous, signal, onText) {
     send({ method: 'initialized', params: {} });
     const options = {
       model: request.model,
-      modelProvider: 'bridge_api',
+      ...(config.modelProvider ? { modelProvider: config.modelProvider } : {}),
       cwd: config.workspace,
       developerInstructions: request.instructions || '',
       approvalPolicy: 'never',

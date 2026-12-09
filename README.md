@@ -18,7 +18,17 @@
 
 ## 安装与配置
 
-在 magpie 中添加本地插件目录后，选择 **Upstream API Key (Codex App Server)** 登录方式：
+在 magpie 中添加插件后，提供两种登录方式：
+
+### 方式一：ChatGPT 订阅（推荐，无需 API Key）
+
+1. 先在本机终端运行 `codex login`，用你的 ChatGPT 订阅账号完成登录（凭据保存在 `~/.codex/auth.json`）。
+2. 在 magpie 中选择 **Codex Bridge** → **ChatGPT 订阅（复用本机 Codex CLI 登录态）**。
+3. 按需填写 `model`（默认 `gpt-5.4`）、`codexHome`（留空默认 `~/.codex`）、`workspace`、`sandbox`，确认即可。
+
+### 方式二：Upstream API Key（自定义上游 Responses API）
+
+选择 **Upstream API Key (Codex App Server)** 登录方式：
 
 | 字段 | 说明 | 默认值 |
 | --- | --- | --- |

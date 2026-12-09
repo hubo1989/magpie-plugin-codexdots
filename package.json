@@ -1,0 +1,40 @@
+{
+  "name": "@magpie-community/opencode-codexdots-auth",
+  "version": "0.1.0",
+  "description": "Codex App Server (Responses API) provider plugin for magpie and OpenCode — runs local Codex CLI turns with subagent support and previous_response_id continuation",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "rpc.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "codex",
+    "responses"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hubo1989/magpie-plugin-codexdots.git"
+  },
+  "scripts": {
+    "test": "node --test index.test.mjs"
+  },
+  "magpie": {
+    "name": "Codex Bridge",
+    "summary": {
+      "en": "Run local Codex App Server (Responses API) as a magpie provider with subagent orchestration and SQLite-backed previous_response_id continuation.",
+      "zh": "将本机 Codex App Server（Responses API）接入 magpie：支持子代理调度、流式输出与基于 SQLite 的 previous_response_id 会话续接。"
+    },
+    "maxConcurrency": 4
+  }
+}
